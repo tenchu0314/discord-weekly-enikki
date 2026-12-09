@@ -1,16 +1,65 @@
 import { GoogleGenAI } from "@google/genai";
 import { config } from "./config.js";
-import { withGeminiRetry } from "./retry.js";
+import { redactSecrets, withGeminiRetry } from "./retry.js";
 
-const ai = new GoogleGenAI({ apiKey: config.gemini.apiKey, apiVersion: "v1beta" });
+let defaultAiClient = null;
+let defaultAiClientApiKey = null;
+
+function getAiClient(apiKey = config.gemini.apiKey) {
+    if (!defaultAiClient || defaultAiClientApiKey !== apiKey) {
+        defaultAiClient = new GoogleGenAI({
+            apiKey,
+            httpOptions: { apiVersion: "v1beta" },
+        });
+        defaultAiClientApiKey = apiKey;
+    }
+    return defaultAiClient;
+}
+
+/**
+ * generateContent レスポンスから思考パートを除外し、前後空白を除いた本文テキストを抽出する
+ * @param {any} response
+ * @returns {string}
+ */
+export function extractSummaryText(response) {
+    if (!response) return "";
+
+    let extractedText = "";
+    if (typeof response.text === "function") {
+        extractedText = String(response.text() ?? "").trim();
+    } else if (typeof response.text === "string") {
+        extractedText = response.text.trim();
+    }
+
+    if (!extractedText && Array.isArray(response.candidates) && response.candidates.length > 0) {
+        // candidatesから直接テキストを結合して取得（思考パートは除外）
+        const candidate = response.candidates[0];
+        if (Array.isArray(candidate?.content?.parts)) {
+            extractedText = candidate.content.parts
+                .filter((part) => part && !part.thought && typeof part.text === "string")
+                .map((part) => part.text)
+                .join("")
+                .trim();
+        }
+    }
+
+    return extractedText;
+}
 
 /**
  * Gemini API を使って会話ログのまとめを生成する
  * @param {string} formattedMessages - チャンネルごとに整形済みの会話テキスト
+ * @param {object} [deps] - テスト用の依存差し替え
+ * @param {any} [deps.ai] - GoogleGenAI インスタンス（モック用）
+ * @param {string} [deps.textModel] - 使用モデル名オーバーライド
+ * @param {object} [deps.retryOptions] - withGeminiRetry オプション
  * @returns {Promise<string>} まとめテキスト
  */
-export async function generateSummary(formattedMessages) {
+export async function generateSummary(formattedMessages, deps = {}) {
     console.log("\n🤖 Gemini API でまとめを生成中...");
+    const ai = deps.ai ?? getAiClient();
+    const textModel = deps.textModel ?? config.gemini.textModel;
+    const retryOptions = deps.retryOptions ?? {};
 
     const prompt = `あなたはDiscordサーバーの週間レポートライターです。
 以下はDiscordサーバーの過去1週間の会話ログです。
@@ -37,36 +86,28 @@ ${formattedMessages}
 
     const summary = await withGeminiRetry(async () => {
         const response = await ai.models.generateContent({
-            model: config.gemini.textModel,
+            model: textModel,
             contents: prompt,
         });
 
-        /* レスポンスからテキストを抽出 */
-        let extractedText;
-
-        // SDKのバージョンやレスポンス形式によって取得方法が異なるため分岐
-        if (typeof response.text === 'function') {
-            extractedText = response.text();
-        } else if (response.text) {
-            extractedText = response.text;
-        } else if (response.candidates && response.candidates.length > 0) {
-            // candidatesから直接テキストを結合して取得
-            const candidate = response.candidates[0];
-            if (candidate.content?.parts) {
-                extractedText = candidate.content.parts
-                    .filter(part => part.text)
-                    .map(part => part.text)
-                    .join('');
-            }
-        }
+        const extractedText = extractSummaryText(response);
 
         if (!extractedText) {
-            console.error("Gemini API Response:", JSON.stringify(response, null, 2));
+            const candidateCount = Array.isArray(response?.candidates) ? response.candidates.length : 0;
+            const finishReasons = Array.isArray(response?.candidates)
+                ? response.candidates.map((c) => c?.finishReason ?? "unknown")
+                : [];
+            const blockReason = response?.promptFeedback?.blockReason ?? null;
+            console.error(
+                redactSecrets(
+                    `Gemini API レスポンスが空です (candidates=${candidateCount}, finishReasons=${JSON.stringify(finishReasons)}, blockReason=${blockReason})`
+                )
+            );
             throw new Error("Gemini APIからのレスポンスに有効なテキストが含まれていません。");
         }
 
         return extractedText;
-    }, "週間まとめ生成");
+    }, "週間まとめ生成", retryOptions);
 
     console.log(`✅ まとめ生成完了 (${summary.length} 文字)`);
     return summary;
