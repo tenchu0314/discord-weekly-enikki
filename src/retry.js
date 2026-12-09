@@ -24,25 +24,78 @@ export function formatDuration(ms) {
 }
 
 /**
- * リトライしても復旧しない致命的エラー（無効なAPIキーなど）かどうかを判定する
+ * 任意の値を例外を投げずに安全に文字列化する（非文字列の error.message / status / null-prototype 対策）
+ * @param {unknown} value
+ * @returns {string}
+ */
+function toSafeString(value) {
+    if (value === null || value === undefined) return "";
+    if (typeof value === "string") return value;
+    try {
+        return String(value);
+    } catch {
+        return "";
+    }
+}
+
+/**
+ * リトライしても復旧しない致命的エラー（認証エラー・不正パラメータ・存在しないモデル等）かどうかを判定する
  * @param {any} error
  * @returns {boolean}
  */
 export function isNonRetryableError(error) {
     if (!error) return false;
-    const msg = (error.message || "").toLowerCase();
-    const status = error.status || error.code || error.statusCode;
+    const msg = toSafeString(error.message).toLowerCase();
 
-    if (status === 401 || status === 403) {
-        return true;
+    const statusCandidates = [
+        error.status,
+        error.statusCode,
+        error.code,
+        error.error?.code,
+        error.error?.status,
+    ];
+
+    let hasRetryableNumericStatus = false;
+
+    for (const candidate of statusCandidates) {
+        const numericStatus = typeof candidate === "number"
+            ? candidate
+            : (typeof candidate === "string" && /^\d+$/.test(candidate.trim()) ? Number(candidate.trim()) : NaN);
+
+        if (
+            numericStatus === 400 ||
+            numericStatus === 401 ||
+            numericStatus === 403 ||
+            numericStatus === 404
+        ) {
+            return true;
+        }
+
+        if (numericStatus === 429 || (numericStatus >= 500 && numericStatus < 600)) {
+            hasRetryableNumericStatus = true;
+        }
     }
 
+    if (hasRetryableNumericStatus) {
+        return false;
+    }
+
+    const statusText = statusCandidates
+        .filter((v) => v !== null && v !== undefined)
+        .map((v) => toSafeString(v))
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+    const combined = `${statusText} ${msg}`;
+
     if (
-        msg.includes("api_key_invalid") ||
-        msg.includes("api key not valid") ||
-        msg.includes("api key expired") ||
-        msg.includes("permission_denied") ||
-        msg.includes("unauthenticated")
+        combined.includes("api_key_invalid") ||
+        combined.includes("api key not valid") ||
+        combined.includes("api key expired") ||
+        combined.includes("permission_denied") ||
+        combined.includes("unauthenticated") ||
+        combined.includes("invalid_argument") ||
+        combined.includes("not_found")
     ) {
         return true;
     }
@@ -57,8 +110,8 @@ export function isNonRetryableError(error) {
  */
 export function redactSecrets(input) {
     let text = input instanceof Error
-        ? (input.stack || input.message || String(input))
-        : String(input ?? "");
+        ? toSafeString(input.stack || input.message || input)
+        : toSafeString(input);
 
     const secrets = [
         process.env.GEMINI_API_KEY,
@@ -104,7 +157,7 @@ export async function withGeminiRetry(
             return await operation();
         } catch (error) {
             const elapsedMs = Date.now() - startTime;
-            const safeMessage = redactSecrets(error?.message || String(error));
+            const safeMessage = redactSecrets(error?.message || error);
 
             // 認証エラーなどの致命的エラーはリトライせずに即時 throw
             if (isNonRetryableError(error)) {
