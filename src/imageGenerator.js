@@ -13,8 +13,8 @@ const CHARACTERS_DIR = path.join(__dirname, "..", "references", "characters");
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 
 // Nano Banana 3 は合計最大14枚の参照画像を受け付ける（Google公式のキャラクター一貫性ガイドラインは最大4キャラクター）。
-// 本プロジェクトでは既存サーバーのキャラクター網羅性を維持するため上限5枚を維持する。
-export const MAX_CHARACTER_REFS = 5;
+// 本プロジェクトでは登録キャラクター全員（6体）を網羅するため上限を6枚とする。
+export const MAX_CHARACTER_REFS = 6;
 
 const MAX_SUGGESTION_LINKS = 5;
 

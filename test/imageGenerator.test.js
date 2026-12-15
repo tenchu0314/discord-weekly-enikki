@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as imageGenerator from "../src/imageGenerator.js";
@@ -18,17 +19,17 @@ const SAMPLE_GEMINI_CONFIG = {
 };
 
 describe("src/imageGenerator.js", () => {
-    it("removes style.png asset and loadStyleReference export while keeping 6 character PNGs and MAX_CHARACTER_REFS=5", () => {
+    it("removes style.png asset and loadStyleReference export while keeping 6 character PNGs and MAX_CHARACTER_REFS=6", () => {
         assert.equal(fs.existsSync(path.join(REPO_ROOT, "references", "style.png")), false);
         assert.equal(Object.hasOwn(imageGenerator, "loadStyleReference"), false);
-        assert.equal(imageGenerator.MAX_CHARACTER_REFS, 5);
+        assert.equal(imageGenerator.MAX_CHARACTER_REFS, 6);
 
         const charDir = path.join(REPO_ROOT, "references", "characters");
         const pngs = fs.readdirSync(charDir).filter((f) => f.endsWith(".png"));
         assert.equal(pngs.length, 6);
     });
 
-    it("loads matched character references deterministically, ignores non-images/dirs, and caps at 5", () => {
+    it("loads matched character references deterministically, ignores non-images/dirs, and caps at 6", () => {
         // Non-existent dir returns []
         assert.deepEqual(
             imageGenerator.loadCharacterReferences("MEG", path.join(REPO_ROOT, "references", "nonexistent")),
@@ -41,8 +42,7 @@ describe("src/imageGenerator.js", () => {
             []
         );
 
-        // Matching all 6 committed characters caps at MAX_CHARACTER_REFS = 5 in deterministic localeCompare order
-        // and slices BEFORE reading/logging so the 6th character is neither read nor logged
+        // Matching all 6 committed characters returns all 6 within MAX_CHARACTER_REFS = 6 in deterministic localeCompare order
         const allSixSummary = "MEGとyusugaとおっちょこちょいとにょーそくんとふぐとリンカが集合した。";
         const charLogs = [];
         const origLog = console.log;
@@ -55,12 +55,11 @@ describe("src/imageGenerator.js", () => {
         } finally {
             console.log = origLog;
         }
-        assert.equal(matched.length, 5);
-        assert.equal(charLogs.length, 5);
-        assert.equal(charLogs.some((line) => line.includes("リンカ")), false);
+        assert.equal(matched.length, 6);
+        assert.equal(charLogs.length, 6);
         assert.deepEqual(
             matched.map((c) => c.name),
-            ["MEG", "yusuga", "おっちょこちょい", "にょーそくん", "ふぐ"].sort((a, b) =>
+            ["MEG", "yusuga", "おっちょこちょい", "にょーそくん", "ふぐ", "リンカ"].sort((a, b) =>
                 a.localeCompare(b)
             )
         );
@@ -75,6 +74,40 @@ describe("src/imageGenerator.js", () => {
             single.map((c) => c.name),
             ["リンカ"]
         );
+
+        // 7 matched characters in a temp dir caps at MAX_CHARACTER_REFS = 6 BEFORE reading/logging char7
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "enikki-char-refs-"));
+        const capLogs = [];
+        const capWarns = [];
+        const origWarn = console.warn;
+        let capped;
+        try {
+            for (let i = 1; i <= 7; i++) {
+                fs.writeFileSync(path.join(tmpDir, `char${i}.png`), Buffer.from(`png-data-${i}`));
+            }
+            console.log = (...args) => {
+                capLogs.push(args.map(String).join(" "));
+            };
+            console.warn = (...args) => {
+                capWarns.push(args.map(String).join(" "));
+            };
+            capped = imageGenerator.loadCharacterReferences(
+                "char1 char2 char3 char4 char5 char6 char7",
+                tmpDir
+            );
+        } finally {
+            console.log = origLog;
+            console.warn = origWarn;
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+        assert.equal(capped.length, 6);
+        assert.deepEqual(
+            capped.map((c) => c.name),
+            ["char1", "char2", "char3", "char4", "char5", "char6"]
+        );
+        assert.equal(capLogs.length, 6);
+        assert.equal(capLogs.some((line) => line.includes("char7")), false);
+        assert.equal(capWarns.some((line) => line.includes("7件") && line.includes("6件")), true);
     });
 
     it("builds grounding tools correctly for all / web / image / off", () => {
